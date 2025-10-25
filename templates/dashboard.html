@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="dashboard-container">
+    <div class="dashboard-header">
+        <h2>Dashboard</h2>
+        <div class="file-info">
+            <p>Analyzing: {{ filename }}</p>
+        </div>
+    </div>
+
+    <!-- Global Filters (Affect Cards + Table) -->
+    <div class="global-filters">
+        <h3>Date Range Filter</h3>
+        <div class="date-filter-group">
+            <div class="date-input-group">
+                <label>Start Date:</label>
+                <input type="date" id="startDate">
+            </div>
+            <div class="date-input-group">
+                <label>End Date:</label>
+                <input type="date" id="endDate">
+            </div>
+            <button class="apply-global-btn" onclick="applyGlobalFilters()">Apply Date Filter</button>
+        </div>
+    </div>
+
+    <!-- Cards Section - Now with 3 cards -->
+    <div class="cards-container" id="cardsContainer">
+        <div class="card">
+            <div class="card-value" id="totalInflow">N0.00</div>
+            <div class="card-label">Total Inflow</div>
+            <div class="card-trend up">↑+0%</div>
+        </div>
+        <div class="card">
+            <div class="card-value" id="totalOutflow">N0.00</div>
+            <div class="card-label">Total Outflow</div>
+            <div class="card-trend down">↓-0%</div>
+        </div>
+        <!-- Anomaly Card - Moved here -->
+        <div class="card anomaly-card">
+            <div class="card-value" id="anomalyCount">0</div>
+            <div class="card-label">Anomaly Logs</div>
+        </div>
+    </div>
+
+    <!-- Table Filters (Affect Only Table) -->
+    <div class="table-filters">
+        <div class="filter-group">
+            <label>Category:</label>
+            <select id="categoryFilter">
+                <option value="">All Categories</option>
+                <!-- Categories will be populated by JavaScript -->
+            </select>
+        </div>
+        
+        <div class="filter-group">
+            <label>Transaction Type:</label>
+            <div class="toggle-buttons">
+                <button class="toggle-btn active" data-type="inflow">Inflow</button>
+                <button class="toggle-btn" data-type="outflow">Outflow</button>
+            </div>
+        </div>
+        
+        <div class="filter-group">
+            <label>Search:</label>
+            <input type="text" id="searchQuery" placeholder="Search merchant...">
+        </div>
+        
+        <div class="filter-group">
+            <label>Top N:</label>
+            <input type="number" id="topN" placeholder="10" min="1" max="50" value="10">
+        </div>
+        
+        <button class="apply-btn" onclick="applyTableFilters()">Apply Table Filters</button>
+    </div>
+
+    <!-- Main Analysis Table -->
+    <div class="table-section">
+        <div class="table-container">
+            <table class="analysis-table" id="analysisTable">
+                <thead>
+                    <tr>
+                        <th>Category</th>
+                        <th>Name</th>
+                        <th>Amount</th>
+                        <th>No. of trans</th>
+                        <th>Amount before</th>
+                        <th>No. of trans before</th>
+                        <th>Amount after</th>
+                        <th>No. of trans after</th>
+                    </tr>
+                </thead>
+                <tbody id="tableBody">
+                    <!-- Table data will be populated by JavaScript -->
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Anomaly Table Section -->
+    <div class="anomaly-section" id="anomalySection" style="display: none;">
+        <!-- Red Header -->
+        <div class="anomaly-header">
+            <span class="anomaly-icon">🔴</span>
+            <h3>Anomaly Logs</h3>
+        </div>
+        
+        <div class="table-container">
+            <table class="analysis-table" id="anomalyTable">
+                <thead>
+                    <tr>
+                        <th>Category</th>
+                        <th>Name</th>
+                        <th>Amount</th>
+                        <th>No. of trans</th>
+                        <th>Anomaly Type</th>
+                        <th>Severity</th>
+                        <th><!-- Headerless for View --></th>
+                    </tr>
+                </thead>
+                <tbody id="anomalyTableBody">
+                    <!-- Anomaly rows will be populated here -->
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Chatbot Interface -->
+<div class="chatbot-container">
+    <!-- Chatbot Toggle Button -->
+    <div class="chatbot-toggle" onclick="toggleChatbot()">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/>
+        </svg>
+    </div>
+
+    <!-- Chatbot Window -->
+    <div class="chatbot-window" id="chatbotWindow">
+        <div class="chatbot-header">
+            <h3>Financial Analysis Assistant</h3>
+            <button class="close-chatbot" onclick="toggleChatbot()">&times;</button>
+        </div>
+        <div class="chatbot-messages" id="chatbotMessages">
+            <div class="message bot-message">
+                <div class="message-content">
+                    Hi! I'm your financial analysis assistant. I can help you analyze your bank statement data. 
+                    How can I help you with your analysis today?
+                </div>
+            </div>
+        </div>
+        <div class="chatbot-input">
+            <input type="text" id="chatInput" placeholder="Ask about your spending, income, patterns..." onkeypress="handleChatInput(event)">
+            <button onclick="sendMessage()">Send</button>
+        </div>
+    </div>
+</div>
+
+<!-- Modal for Detailed Transactions -->
+<div id="transactionModal" class="modal">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="modalTitle">Transaction Details</h3>
+            <button class="close-modal" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div class="modal-summary">
+                <h4 id="modalSummary">Summary</h4>
+                <div id="modalPeriodInfo"></div>
+            </div>
+            <div class="table-container">
+                <table class="modal-table" id="modalTable">
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Channel</th>
+                            <th>Details</th>
+                            <th>Amount</th>
+                            <th>Balance</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modalTableBody">
+                        <!-- Detailed transactions will be populated here -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Anomaly Details Modal -->
+<div id="anomalyModal" class="modal">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="anomalyModalTitle">Anomaly Details</h3>
+            <button class="close-modal" onclick="closeAnomalyModal()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <!-- Content will be populated dynamically -->
+        </div>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}

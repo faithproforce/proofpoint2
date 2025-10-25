@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="main-content">
+    <div class="upload-container">
+        <div class="upload-card">
+            <h2>Upload Bank Statement</h2>
+            <p class="upload-description">
+                Upload your PDF bank statement to analyze your transactions
+            </p>
+
+            {% if error %}
+            <div class="error-message">
+                {{ error }}
+            </div>
+            {% endif %}
+
+            <form id="uploadForm" action="/upload" method="POST" enctype="multipart/form-data">
+                <div class="upload-area" id="uploadArea">
+                    <input type="file" id="fileInput" name="file" accept=".pdf" style="display: none;">
+                    <div class="upload-placeholder" id="uploadPlaceholder">
+                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                            <polyline points="14,2 14,8 20,8"></polyline>
+                            <line x1="16" y1="13" x2="8" y2="13"></line>
+                            <line x1="16" y1="17" x2="8" y2="17"></line>
+                            <polyline points="10,9 9,9 8,9"></polyline>
+                        </svg>
+                        <p>Drag & drop your PDF file here</p>
+                        <p style="font-size: 0.9rem; color: #95a5a6; margin-top: 0.5rem;">or</p>
+                        <button type="button" class="browse-btn" onclick="document.getElementById('fileInput').click()">
+                            Browse Files
+                        </button>
+                    </div>
+                    <div id="fileDisplay" style="display: none;">
+                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#27ae60">
+                            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                            <polyline points="22,4 12,14.01 9,11.01"></polyline>
+                        </svg>
+                        <h3 id="fileName">File Name</h3>
+                        <p>Ready to upload</p>
+                    </div>
+                </div>
+
+                <button type="submit" class="upload-btn" id="uploadBtn">
+                    Upload Statement
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const fileInput = document.getElementById('fileInput');
+    const uploadArea = document.getElementById('uploadArea');
+    const uploadPlaceholder = document.getElementById('uploadPlaceholder');
+    const fileDisplay = document.getElementById('fileDisplay');
+    const fileName = document.getElementById('fileName');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const uploadForm = document.getElementById('uploadForm');
+
+    // File input change event
+    fileInput.addEventListener('change', function(e) {
+        if (this.files && this.files[0]) {
+            const file = this.files[0];
+            
+            // Validate file type
+            if (file.type !== 'application/pdf') {
+                alert('Please select a PDF file.');
+                this.value = '';
+                return;
+            }
+
+            // Update UI
+            fileName.textContent = file.name;
+            uploadPlaceholder.style.display = 'none';
+            fileDisplay.style.display = 'block';
+            uploadBtn.disabled = false;
+        }
+    });
+
+    // Drag and drop functionality
+    uploadArea.addEventListener('dragover', function(e) {
+        e.preventDefault();
+        this.classList.add('drag-over');
+    });
+
+    uploadArea.addEventListener('dragleave', function(e) {
+        e.preventDefault();
+        this.classList.remove('drag-over');
+    });
+
+    uploadArea.addEventListener('drop', function(e) {
+        e.preventDefault();
+        this.classList.remove('drag-over');
+        
+        const files = e.dataTransfer.files;
+        if (files.length > 0) {
+            const file = files[0];
+            
+            // Validate file type
+            if (file.type !== 'application/pdf') {
+                alert('Please drop a PDF file.');
+                return;
+            }
+
+            // Set file to input
+            fileInput.files = files;
+            
+            // Update UI
+            fileName.textContent = file.name;
+            uploadPlaceholder.style.display = 'none';
+            fileDisplay.style.display = 'block';
+            uploadBtn.disabled = false;
+        }
+    });
+
+    // Click on upload area to trigger file input
+    uploadArea.addEventListener('click', function(e) {
+        if (e.target !== fileInput && e.target.className !== 'browse-btn') {
+            fileInput.click();
+        }
+    });
+
+    // Form submission
+    uploadForm.addEventListener('submit', function(e) {
+        if (!fileInput.files || !fileInput.files[0]) {
+            e.preventDefault();
+            alert('Please select a file to upload.');
+            return;
+        }
+
+        // Show loading state
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = 'Uploading...';
+    });
+});
+</script>
+{% endblock %}
