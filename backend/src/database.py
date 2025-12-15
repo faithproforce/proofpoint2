@@ -53,7 +53,7 @@ class StatementDatabase:
             CREATE TABLE IF NOT EXISTS transactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL,
-                transaction_date TEXT NOT NULL,
+                transaction_date DATETIME NOT NULL,
                 value_date TEXT,
                 channel TEXT,
                 reference TEXT,
@@ -199,6 +199,15 @@ class StatementDatabase:
             rename_dict = {k: v for k, v in column_mapping.items() if k in df_to_insert.columns}
             df_to_insert = df_to_insert.rename(columns=rename_dict)
 
+            # ========================================================================
+            # CONVERT TRANSACTION_DATE TO SQL DATETIME FORMAT
+            # ========================================================================
+            if 'transaction_date' in df_to_insert.columns:
+                df_to_insert['transaction_date'] = self._convert_to_sql_datetime(
+                    df_to_insert['transaction_date']
+                )
+                logger.info("✅ Converted transaction_date to SQL datetime format")
+
             # Define required and optional database columns
             required_columns = ['session_id', 'transaction_date', 'details', 'credit', 'debit']
             optional_columns = ['value_date', 'channel', 'reference', 'balance', 'label', 'merchant_beneficiary']
@@ -236,6 +245,50 @@ class StatementDatabase:
             if conn:
                 conn.close()
             raise
+
+    def _convert_to_sql_datetime(self, date_series: pd.Series) -> pd.Series:
+        """
+        Convert various date formats to SQL datetime format (YYYY-MM-DD HH:MM:SS)
+        Handles multiple bank-specific date formats
+        """
+        def parse_date(date_str):
+            if pd.isna(date_str) or date_str == '':
+                return None
+
+            date_str = str(date_str).strip()
+
+            # Common date formats from different banks
+            date_formats = [
+                '%d-%b-%y',              # 25-Nov-24 (Fidelity, GTB, Access, etc.)
+                '%d/%m/%Y',              # 25/11/2024 (Zenith, UBA)
+                '%d/%m/%y',              # 25/11/24 (Kuda)
+                '%d %b %Y',              # 25 Nov 2024 (Stanbic)
+                '%Y-%m-%dT%H:%M:%S',     # 2024-11-25T10:30:00 (Moniepoint ISO format)
+                '%Y-%m-%d %H:%M:%S',     # 2024-11-25 10:30:00
+                '%d-%m-%Y',              # 25-11-2024
+                '%d/%m/%Y %H:%M:%S',     # 25/11/2024 10:30:00 (with time)
+                '%d/%m/%y %H:%M:%S',     # 25/11/24 10:30:00 (Kuda with time)
+            ]
+
+            # Try each format
+            for fmt in date_formats:
+                try:
+                    parsed_date = datetime.strptime(date_str, fmt)
+                    # Return in SQL datetime format
+                    return parsed_date.strftime('%Y-%m-%d %H:%M:%S')
+                except ValueError:
+                    continue
+
+            # If no format worked, try pandas general parser
+            try:
+                parsed_date = pd.to_datetime(date_str, dayfirst=True)
+                return parsed_date.strftime('%Y-%m-%d %H:%M:%S')
+            except:
+                logger.warning(f"⚠️ Could not parse date: {date_str}, storing as-is")
+                return date_str
+
+        return date_series.apply(parse_date)
+
 
     def get_transactions(self, session_id: str, limit: int = 100,
                          offset: int = 0, filters: Dict = None) -> pd.DataFrame:
@@ -338,10 +391,6 @@ class StatementDatabase:
             if conn:
                 conn.close()
             raise
-
-    def clear_previous_data(self, session_id: str):
-        """Clear previous statement data for this session"""
-        return self.delete_statement(session_id)
 
     def save_chat_message(self, session_id: str, user_message: str, ai_response: str):
         """Save chat conversation for memory"""

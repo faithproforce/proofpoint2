@@ -1,39 +1,20 @@
-import os
 import sqlite3
+import re
 import pandas as pd
-from langchain_community.llms import Ollama
+from langchain_google_genai import GoogleGenerativeAI
 from langchain_core.prompts import PromptTemplate
+from dotenv import load_dotenv
+
+load_dotenv()
 
 class BankStatementChatbot:
-    def __init__(self, model_name, session_id):
+    def __init__(self, model_name, session_id, db_path='bank_statements.db'):
         self.session_id = session_id
         self.model_name = model_name
-        self.llm = Ollama(
-            model=model_name,
-            temperature=0.1,
-            num_predict=2000,
-            top_p=1,
-            verbose=False
-        )
-        self.db_path = 'bank_statements.db'
 
-    def execute_sql_query(self, query):
-        """Execute SQL query and return results"""
-        try:
-            # Ensure session_id is included in the query for security
-            if "WHERE" in query.upper() and f"session_id = '{self.session_id}'" not in query:
-                if "WHERE" in query.upper():
-                    query = query.replace("WHERE", f"WHERE session_id = '{self.session_id}' AND")
-                else:
-                    query += f" WHERE session_id = '{self.session_id}'"
+        self.llm = GoogleGenerativeAI(model=model_name, temperature=0.2)
+        self.db_path = db_path
 
-            conn = sqlite3.connect(self.db_path)
-            df = pd.read_sql_query(query, conn)
-            conn.close()
-            return df
-        except Exception as e:
-            print(f"SQL Error: {e}")
-            return pd.DataFrame()
 
     def get_table_schema(self):
         """Get database schema for context"""
@@ -96,6 +77,24 @@ class BankStatementChatbot:
         except Exception as e:
             print(f"Error saving chat message: {e}")
 
+    def execute_sql_query(self, query):
+        """Execute SQL query and return results"""
+        try:
+            # Ensure session_id is included in the query for security
+            if "WHERE" in query.upper() and f"session_id = '{self.session_id}'" not in query:
+                if "WHERE" in query.upper():
+                    query = query.replace("WHERE", f"WHERE session_id = '{self.session_id}' AND")
+                else:
+                    query += f" WHERE session_id = '{self.session_id}'"
+
+            conn = sqlite3.connect(self.db_path)
+            df = pd.read_sql_query(query, conn)
+            conn.close()
+            return df
+        except Exception as e:
+            print(f"SQL Error: {e}")
+            return e
+
     def validate_sql_query(self, sql_query):
         """Validate if SQL query is safe and appropriate"""
         # List of dangerous SQL operations to block
@@ -137,17 +136,61 @@ class BankStatementChatbot:
 
         return fixed_query
 
+    def debug_sql_query(self, sql_query, sql_error, user_query):
+        try:
+            schema = self.get_table_schema()
+            # chat_history = self.get_chat_history()
+            debug_prompt = """
+                The SQL query below produced an error when executed on a SQLite database.
+                Database schema:
+                {schema}
+
+                User question:
+                {user_query}
+
+                SQL query:
+                {sql_query}
+
+                Error message:
+                {sql_error}
+
+                Fix the SQL by:
+                - removing unsupported SQL features
+                - correcting column/table names
+                - returning a valid SQLite-compatible SQL query ONLY.
+                - You MUST include "WHERE session_id = '{session_id}'" in your query
+
+                Return just the corrected SQL.
+                """
+
+            prompt = PromptTemplate(
+                        input_variables=["schema", "user_query", "sql_query", "sql_error","session_id"],
+                        template=debug_prompt
+                    )
+
+            response = self.llm.invoke(prompt.format(
+                schema=schema,
+                user_query=user_query,
+                sql_query=sql_query,
+                sql_error=sql_error,
+                session_id=self.session_id
+            ))
+            output = self.execute_sql_query(response)
+        except:
+            output = pd.DataFrame()
+        return output
+
     def analyze_transactions_for_suspicious_patterns(self, transactions_df):
         """Analyze transactions for potential suspicious patterns"""
         if transactions_df.empty:
             return "No transactions found to analyze."
-
         suspicious_patterns = []
 
         # Check for large withdrawals
-        large_debits = transactions_df[transactions_df['debit'] > 100000]
+        avg_withdrawal = transactions_df['debit'].mean()
+        large_debits = transactions_df[transactions_df['debit'] > avg_withdrawal]
         if not large_debits.empty:
-            suspicious_patterns.append(f"Large withdrawals: {len(large_debits)} transactions over N100,000")
+            suspicious_patterns.append(f"Large withdrawals: {len(large_debits)} transactions over the average amount which is {avg_withdrawal}")
 
         # Check for unusual frequency
         merchant_freq = transactions_df.groupby('merchant_beneficiary').size()
@@ -155,63 +198,130 @@ class BankStatementChatbot:
         if not frequent_merchants.empty:
             suspicious_patterns.append(f"Frequent transactions to: {', '.join(frequent_merchants.index)}")
 
-        # Check for round amounts
-        round_amounts = transactions_df[
-            (transactions_df['debit'] % 1000 == 0) & (transactions_df['debit'] > 0)
-        ]
-        if not round_amounts.empty:
-            suspicious_patterns.append(f"Round amount transactions: {len(round_amounts)}")
-
         if not suspicious_patterns:
             return "No obvious suspicious patterns detected based on transaction amounts and frequencies."
 
         return "Potential patterns to review:\n- " + "\n- ".join(suspicious_patterns)
 
-    def ask_question(self, question):
-        """Process user question using LLM to generate SQL"""
-        try:
-            schema = self.get_table_schema()
-            chat_history = self.get_chat_history()
+    def refine_sql_answer(self, question, sql_result):
+        """
+        Turn a raw SQL result into a clear natural-language answer to the user's question.
 
-            # Format chat history
-            history_text = ""
-            if chat_history:
-                history_text = "Previous conversation:\n"
-                for user_msg, ai_resp in chat_history:
-                    history_text += f"User: {user_msg}\nAssistant: {ai_resp}\n"
+        Parameters
+        ----------
+        question : str
+            The original user question.
+        sql_result : pandas.DataFrame or any
+            The result returned from executing the SQL query. If it's not a DataFrame,
+            it will be converted to string.
+        """
+        # Prepare a compact text version of the result
+        if isinstance(sql_result, pd.DataFrame):
+            if sql_result.empty:
+                result_text = "No data is available for this query."
+            else:
+                # Show only a few rows/columns to keep the prompt small
+                preview = sql_result.head(5)
+                result_text = preview.to_string(index=False)
+        else:
+            result_text = str(sql_result)
 
-            # Improved prompt with better SQL generation guidance
-            prompt_template = """
-            You are a financial analysis assistant. Generate a SQL query to answer the question using ONLY the transactions table.
+        prompt = f"""
+            You are a helpful financial analysis assistant.
+            The user asked the following question about a bank statement:
 
-            DATABASE SCHEMA:
-            {schema}
+            QUESTION:
+            {question}
 
-            {chat_history}
+            You have already executed a SQL query on the 'transactions' table and obtained the following RESULT (as tabular data):
 
-            CRITICAL REQUIREMENTS:
-            - You MUST query only the 'transactions' table
-            - You MUST include "WHERE session_id = '{session_id}'" in your query
-            - Only use columns that exist in the schema
-            - Return ONLY the SQL query, no explanations
+            SQL RESULT (preview):
+            {result_text}
 
-            QUESTION: {question}
+            Using ONLY the information in the SQL RESULT, write a clear, concise natural-language answer to the QUESTION.
+            - Explain the numbers in plain English.
+            - Use Nigerian Naira formatting where appropriate (e.g. ₦120,000.00).
+            - If the result is empty or inconclusive, say that you couldn't find matching data.
+            - Do NOT show SQL or table dumps back to the user.
+            - Do NOT mention that you used SQL.
 
-            SQL QUERY:
+            Return only the final answer text.
             """
 
-            prompt = PromptTemplate(
-                input_variables=["schema", "chat_history", "session_id", "question"],
-                template=prompt_template
-            )
+        answer = self.llm.invoke(prompt)
 
-            # Generate SQL query using LLM
-            sql_query = self.llm.invoke(prompt.format(
-                schema=schema,
-                chat_history=history_text,
-                session_id=self.session_id,
-                question=question
-            )).strip()
+        return str(answer).strip()
+
+    def process_user_query(self, question):
+        """Process user question using LLM to generate SQL"""
+
+        schema = self.get_table_schema()
+        chat_history = self.get_chat_history()
+
+        # Format chat history
+        history_text = ""
+        if chat_history:
+            history_text = "Previous conversation:\n"
+            for user_msg, ai_resp in chat_history:
+                history_text += f"User: {user_msg}\nAssistant: {ai_resp}\n"
+
+        # Prompt: decide when to chat vs when to generate SQL
+        prompt_template = """
+        You are a helpful financial analysis assistant who analyses user bank statements.
+
+        First, decide what type of response is appropriate for the QUESTION.
+
+        1. If the QUESTION is a greeting, small talk, thanks, or a general question
+            NOT requiring database analysis (for example: "hi", "hello", "how are you",
+            "what can you do?", "thank you"), then:
+            - Respond in natural language as a friendly assistant.
+            - Do NOT generate or mention any SQL.
+            - Do NOT add your thought process to your response.
+
+        2. If the QUESTION requires analyzing or aggregating transaction data
+            from the bank statement (amounts, dates, merchants, categories, balances, etc.),
+            then:
+            - Generate a SQL query that answers the QUESTION using ONLY the 'transactions' table.
+            - You MUST include "WHERE session_id = '{session_id}'" in your query.
+            - Only use columns that exist in the DATABASE SCHEMA.
+            - Return ONLY the SQL query text, with no explanation or commentary.
+
+        DATABASE SCHEMA:
+        {schema}
+
+        {chat_history}
+
+        QUESTION: {question}
+        """
+        prompt = PromptTemplate(
+            input_variables=["schema", "chat_history", "session_id", "question"],
+            template=prompt_template
+        )
+
+        # Ask LLM what to do (chat response OR SQL query)
+        llm_output = self.llm.invoke(prompt.format(
+            schema=schema,
+            chat_history=history_text,
+            session_id=self.session_id,
+            question=question
+        )).strip()
+
+        return llm_output
+
+    def ask_question(self, question):
+        try:
+            llm_output = self.process_user_query(question)
+
+            # If the model did NOT produce something that looks like SQL,
+            # treat it as a normal conversational response.
+            if not re.search(r"\bselect\b", llm_output, re.IGNORECASE):
+                self.save_chat_message(question, llm_output)
+                return {
+                    "success": True,
+                    "response": llm_output,
+                    "sql_query": None
+                }
+            sql_query = llm_output
 
             # Clean up the SQL query
             if "```sql" in sql_query:
@@ -219,7 +329,7 @@ class BankStatementChatbot:
             elif "```" in sql_query:
                 sql_query = sql_query.split("```")[1].strip()
 
-            print(f"Generated SQL: {sql_query}")
+            # print(f"Generated SQL: {sql_query}")
 
             # Validate SQL query
             is_valid, validation_msg = self.validate_sql_query(sql_query)
@@ -241,67 +351,22 @@ class BankStatementChatbot:
             # Execute the query
             result_df = self.execute_sql_query(sql_query)
 
-            # Handle specific question types
-            question_lower = question.lower()
+            if not isinstance(result_df, pd.DataFrame):
+                result_df = self.debug_sql_query(sql_query, result_df, question)
 
-            if any(word in question_lower for word in ['suspicious', 'fraud', 'unusual', 'anomal', 'fishy', 'scam']):
+            # Handle specific question types
+            if any(word in question.lower() for word in ['suspicious', 'fraud', 'unusual', 'anomal', 'fishy', 'scam']):
                 if result_df.empty:
-                    response = "I've analyzed your transactions and don't see any obvious suspicious patterns in the available data. For comprehensive fraud detection, please review transactions manually and contact your bank if needed."
+                    response = "I've analyzed your transactions and don't see any obvious suspicious patterns in the available data. For comprehensive fraud detection, please ensure you review the transactions."
                 else:
                     analysis = self.analyze_transactions_for_suspicious_patterns(result_df)
-                    response = f"Transaction analysis:\n\n{analysis}\n\nNote: Always verify with your bank for security concerns."
-
-            elif "total outflow" in question_lower or "total spending" in question_lower:
-                if result_df.empty:
-                    response = "I couldn't calculate your total outflow from the available data."
-                else:
-                    # If the query already returned a sum, use it
-                    if len(result_df) == 1 and len(result_df.columns) == 1:
-                        total = result_df.iloc[0, 0]
-                        response = f"Your total outflow is: N{total:,.2f}"
-                    else:
-                        # Otherwise calculate from all debit transactions
-                        total_debit_query = f"SELECT SUM(debit) as total_outflow FROM transactions WHERE session_id = '{self.session_id}'"
-                        total_df = self.execute_sql_query(total_debit_query)
-                        if not total_df.empty and not pd.isna(total_df.iloc[0, 0]):
-                            total = total_df.iloc[0, 0]
-                            response = f"Your total outflow is: N{total:,.2f}"
-                        else:
-                            response = "I couldn't calculate your total outflow from the available data."
-
-            elif "total inflow" in question_lower or "total income" in question_lower:
-                total_credit_query = f"SELECT SUM(credit) as total_inflow FROM transactions WHERE session_id = '{self.session_id}'"
-                total_df = self.execute_sql_query(total_credit_query)
-                if not total_df.empty and not pd.isna(total_df.iloc[0, 0]):
-                    total = total_df.iloc[0, 0]
-                    response = f"Your total inflow is: N{total:,.2f}"
-                else:
-                    response = "I couldn't calculate your total inflow from the available data."
-
-            elif result_df.empty:
-                response = "I couldn't find any data matching your query. "
-
+                    response = f"Transaction analysis:\n\n{analysis}\n\nNote: Always verify these results."
             else:
-                # Format the results
-                if len(result_df) == 1 and len(result_df.columns) == 1:
-                    value = result_df.iloc[0, 0]
-                    if pd.isna(value):
-                        response = "No data available for your query."
-                    else:
-                        response = f"Result: {value}"
-                elif len(result_df) > 10:
-                    response = f"Found {len(result_df)} records. Showing first 5:\n\n"
-                    for i, (_, row) in enumerate(result_df.head().iterrows()):
-                        response += " | ".join([f"{col}: {row[col]}" for col in result_df.columns]) + "\n"
-                    response += f"\n... and {len(result_df) - 5} more records."
-                else:
-                    response = f"Found {len(result_df)} records:\n\n"
-                    for _, row in result_df.iterrows():
-                        response += " | ".join([f"{col}: {row[col]}" for col in result_df.columns]) + "\n"
+                response = self.refine_sql_answer(question, result_df)
 
             # Save to chat history
             self.save_chat_message(question, response)
-
+            # print(response)
             return {
                 "success": True,
                 "response": response,
@@ -319,7 +384,7 @@ class BankStatementChatbot:
 
 # Chatbot manager
 class ChatbotManager:
-    def __init__(self, model_name="gpt-oss:20b"):
+    def __init__(self, model_name):
         self.model_name = model_name
         self.active_chatbots = {}
 
@@ -327,10 +392,11 @@ class ChatbotManager:
         """Get or create chatbot for session"""
         if session_id not in self.active_chatbots:
             self.active_chatbots[session_id] = BankStatementChatbot(
-                model_name=self.model_name,
-                session_id=session_id
-            )
+                                                    model_name=self.model_name,
+                                                    session_id=session_id
+                                                )
         return self.active_chatbots[session_id]
 
 # Global chatbot manager
-chatbot_manager = ChatbotManager(model_name="gpt-oss:20b")
+chatbot_manager = ChatbotManager(model_name='gemini-2.5-flash')
+
